@@ -78,3 +78,21 @@ API 可通过 HTTPS 反向代理提供；TURN 需要独立开放监听与中继�
      主手机添加节点时若旧手机尚未在该节点上报身份，会等待片刻再判定。链接在码用掉或过期前属于机密。
    - 节点质量：主手机记录每个节点最近 20 次探测，显示可用率、中位延迟、是否可通话（旧手机在该
      节点的通话控制已就绪），点开节点看详情；旧手机的“其他节点”列表显示各节点同步状态。
+   - 远程重新配对（`node_pairing_v1`）：Madoka 丢失了某个节点（目标节点）的配对时，可经一个仍可用的节点
+     （中转节点）请 Homura 代为在目标节点上生成 client 配对码，全程不需要接触 Homura 或登录服务器：
+     1. Madoka 生成一次性 P-256 密钥，`POST /node-pairing-requests`（中转节点）提交 `gateway_id`、
+        `target_url`、目标节点 `/capabilities` 里的 `node_id`（可选）与公钥 `client_key`（Base64 SPKI）。
+     2. Homura 经 WebSocket 唤醒或轮询 `GET /gateways/{id}/node-pairing-requests` 取得请求，按 `node_id`
+        （找不到再按地址）匹配自己的节点，用自己在目标节点上的网关凭据调用 `POST /pairings/client-code`。
+     3. Homura 把配对码封装给 `client_key` 后 `POST .../result`；中转节点只保存密文。失败时回传
+        `node_unknown`、`node_unreachable`、`node_unsupported`、`node_refused` 或 `rate_limited`。
+     4. Madoka 轮询 `GET /node-pairing-requests/{id}`，解开配对码后在原节点位置重新配对。
+
+     封装格式 `sealed_code` = `v1.<epk>.<iv>.<ct>`（各段 Base64URL 无填充）：`epk` 是 Homura 一次性 P-256
+     公钥的 SPKI；共享密钥为 ECDH(P-256) 的 x 坐标；AES-256-GCM 密钥 =
+     HKDF-SHA256(ikm=共享密钥, salt=SHA-256(client_key 的 SPKI 字节), info=`mahogsm-node-pairing-v1:` + request_id, 32 字节)；
+     `iv` 为 12 字节，AAD 为 request_id；明文为 JSON `{"pairing_code": ..., "expires_at": ...}`。
+
+     限制：请求 5 分钟过期，每台手机每小时最多 5 个；每个网关每小时最多铸造 5 个配对码，码 10 分钟有效、
+     只能是 client 角色、只属于网关自己的 owner。手机用新配对登记推送时，同一 owner 下登记了同一推送地址的
+     其他 client 设备视为这台手机丢失的旧配对，会被撤销，不再重复推送。

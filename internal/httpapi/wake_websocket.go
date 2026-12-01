@@ -38,6 +38,8 @@ type wakeMarker struct {
 	latestUpdated sql.NullTime
 	latestCreated sql.NullTime
 	nextExpiry    sql.NullTime
+	pairingCount  int64
+	pairingLatest sql.NullTime
 }
 
 var wakeUpgrader = websocket.Upgrader{
@@ -334,6 +336,14 @@ func (s *Server) readWakeMarker(parent context.Context, principal Principal) (wa
 			  AND ((status='queued' AND expires_at>now()) OR status IN ('accepted_by_gateway','dispatching'))`,
 			principal.DeviceID, principal.OwnerID).Scan(
 			&marker.count, &marker.latestUpdated, &marker.latestCreated, &marker.nextExpiry)
+		if err != nil {
+			return marker, err
+		}
+		// A pending re-pairing request wakes the gateway like a new command.
+		err = s.db.QueryRowContext(ctx, `
+			SELECT count(*), max(created_at) FROM node_pairing_requests
+			WHERE gateway_id=$1 AND owner_id=$2 AND status='pending' AND expires_at>now()`,
+			principal.DeviceID, principal.OwnerID).Scan(&marker.pairingCount, &marker.pairingLatest)
 		return marker, err
 	default:
 		return wakeMarker{}, errInvalidCredentials
@@ -346,6 +356,7 @@ func sameWakePrincipal(expected, current Principal) bool {
 
 func sameWakeMarker(a, b wakeMarker) bool {
 	return a.cursor == b.cursor && a.callCursor == b.callCursor && a.count == b.count &&
+		a.pairingCount == b.pairingCount && sameWakeTime(a.pairingLatest, b.pairingLatest) &&
 		sameWakeTime(a.latestUpdated, b.latestUpdated) &&
 		sameWakeTime(a.latestCreated, b.latestCreated) &&
 		sameWakeTime(a.nextExpiry, b.nextExpiry)
