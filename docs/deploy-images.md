@@ -90,7 +90,7 @@ A="docker compose run --rm --no-deps --entrypoint /usr/local/bin/mahogsm-admin a
 $A join create --url https://手机访问这台服务器的地址
 ```
 
-命令打印一个 `mahogsm://join` 链接和终端二维码（深色终端背景下扫）：旧手机（Homura）和主手机（Madoka）各扫一次，
+命令打印一个 `mahogsm://join` 链接和终端二维码（深色终端背景下扫）：Homura 和 Madoka 各扫一次，
 各自以自己的身份加入；同一个码每种手机只能用一次，默认 15 分钟过期（`--ttl` 1m–1h）。服务器还没有账户时自动创建
 （`--name` 设名称），只有一个账户时直接使用，有多个时要 `--owner-id`。也可设环境变量 `PUBLIC_API_URL` 代替 `--url`。
 
