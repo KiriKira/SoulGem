@@ -44,6 +44,9 @@ type Server struct {
 	wsConnections map[*websocket.Conn]struct{}
 	wsClosing     bool
 	wsHandlers    sync.WaitGroup
+
+	nodeIDMu    sync.Mutex
+	nodeIDValue string
 }
 
 func New(database *sql.DB, logger *slog.Logger) *Server {
@@ -77,14 +80,24 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /readyz", s.ready)
-	mux.HandleFunc("GET /v1/capabilities", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		// Public and secret-free: clients probe it to measure a node and to learn
 		// which optional request fields it accepts before sending them.
-		writeJSON(w, http.StatusOK, map[string]any{"protocol_version": 1, "extensions": SupportedExtensions, "rtc_audio": s.rtc != nil, "rtc_call_control": s.rtc != nil, "push": s.pushReady(), "rtc_sleep": s.rtc != nil && s.pushReady(),
+		body := map[string]any{"protocol_version": 1, "extensions": SupportedExtensions, "rtc_audio": s.rtc != nil, "rtc_call_control": s.rtc != nil, "push": s.pushReady(), "rtc_sleep": s.rtc != nil && s.pushReady(),
 			"reception_v2": s.rtc != nil, "global_decline_v1": s.rtc != nil,
-			"ice_servers_v1": s.rtc != nil, "test_call_v1": s.rtc != nil, "incoming_ring_until_end": s.rtc != nil})
+			"ice_servers_v1": s.rtc != nil, "test_call_v1": s.rtc != nil, "incoming_ring_until_end": s.rtc != nil,
+			"node_pairing_v1": true}
+		if id := s.nodeID(r.Context()); id != "" {
+			body["node_id"] = id
+		}
+		writeJSON(w, http.StatusOK, body)
 	})
 	mux.HandleFunc("POST /v1/pairings/claim", s.claimPairing)
+	mux.HandleFunc("POST /v1/pairings/client-code", s.authenticated(s.createGatewayClientCode))
+	mux.HandleFunc("POST /v1/node-pairing-requests", s.authenticated(s.createNodePairingRequest))
+	mux.HandleFunc("GET /v1/node-pairing-requests/{request_id}", s.authenticated(s.getNodePairingRequest))
+	mux.HandleFunc("GET /v1/gateways/{gateway_id}/node-pairing-requests", s.authenticated(s.listGatewayNodePairingRequests))
+	mux.HandleFunc("POST /v1/gateways/{gateway_id}/node-pairing-requests/{request_id}/result", s.authenticated(s.completeNodePairingRequest))
 	mux.HandleFunc("POST /v1/auth/refresh", s.refreshSession)
 	mux.HandleFunc("POST /v1/auth/revoke", s.revokeSession)
 	mux.HandleFunc("GET /v1/ws", s.wakeWebSocket)

@@ -80,7 +80,62 @@ func (s *Server) putPushEndpoint(w http.ResponseWriter, r *http.Request, princip
 		writeDBUnavailable(w)
 		return
 	}
+	// Best-effort: the registration above already stands.
+	if retired, err := s.retireSupersededClients(r.Context(), principal, request.Endpoint); err != nil {
+		s.logger.Warn("could not retire superseded client pairings", "error", err)
+	} else if retired > 0 {
+		s.logger.Info("retired client pairings superseded by a re-paired phone", "count", retired)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"push": "ready", "endpoint_generation": generation})
+}
+
+// retireSupersededClients revokes the owner's other client devices that
+// registered the very same push endpoint. An endpoint belongs to one app
+// install, so such a device is an earlier pairing of this same phone whose
+// credentials the phone lost (it was paired again without being able to
+// revoke the old one). Left alone, it would keep receiving every wake-up a
+// second time and stay a ringing candidate it can never answer.
+func (s *Server) retireSupersededClients(ctx context.Context, principal Principal, endpoint string) (int, error) {
+	tx, err := beginDurable(ctx, s.db)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `
+		SELECT d.id::text FROM push_endpoints t JOIN devices d ON d.id=t.device_id
+		WHERE t.endpoint=$1 AND t.device_id<>$2 AND d.owner_id=$3 AND d.role='client' AND d.state='active'
+		ORDER BY d.id FOR UPDATE OF d`, endpoint, principal.DeviceID, principal.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	var stale []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		stale = append(stale, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range stale {
+		for _, statement := range []string{
+			`DELETE FROM push_endpoints WHERE device_id=$1`,
+			`DELETE FROM sessions WHERE device_id=$1`,
+			`UPDATE devices SET state='revoked' WHERE id=$1`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement, id); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(stale), nil
 }
 
 func (s *Server) deletePushEndpoint(w http.ResponseWriter, r *http.Request, principal Principal) {

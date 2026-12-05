@@ -17,7 +17,7 @@
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License">
 </p>
 
-**SoulGem** 是 MahoGSM 系列的核心服务端。它用 Go 和 PostgreSQL 管住所有设备的配对、短信收发队列和 WebRTC 通话信令，把 [Homura](https://github.com/KiriKira/Homura)（备用机网关端）和一台或多台 [Madoka](https://github.com/KiriKira/Madoka)（主力手机端）安全地连在一起。
+**SoulGem** 是 MahoGSM 系列的核心服务端。它用 Go 和 PostgreSQL 管住所有设备的配对、短信收发队列和 WebRTC 通话信令，把 [Homura](https://github.com/KiriKira/Homura)（SIM 网关端）和一台或多台 [Madoka](https://github.com/KiriKira/Madoka)（主力手机端）安全地连在一起。
 
 ## ✨ 核心能力
 
@@ -43,7 +43,7 @@ curl http://127.0.0.1:8080/readyz
 docker exec gsm2sip mahogsm-admin join create --url https://你的服务器地址
 ```
 
-用备用机（Homura）和主力机（Madoka）各扫一次，分别认领身份并确认 SIM 卡即可开始使用。
+用 Homura 和 Madoka 各扫一次，分别认领身份并确认 SIM 卡即可开始使用。
 
 **部署要点：**
 
