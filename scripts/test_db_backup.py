@@ -479,7 +479,9 @@ INSERT INTO public.gateway_call_slots(gateway_id,call_id) VALUES
         original_archive = self.archive.read_bytes()
         original_manifest = manifest_path.read_bytes()
         manifest = json.loads(original_manifest)
-        self.assertEqual(manifest["schema_revision"], "0021_rtc_test_calls.sql")
+        # The newest migration, so adding one never breaks this test.
+        latest = sorted(path.name for path in (ROOT / "migrations").glob("*.sql"))[-1]
+        self.assertEqual(manifest["schema_revision"], latest)
         password = urlsplit(TEST_DATABASE_URL).password or "" if self.backend == "local" else "backup-test-only"
         self.assertNotIn(password, original_manifest.decode("utf-8"))
         self.assertNotIn(b"backup-test-env-secret-never-export-6ac47d", original_archive)
