@@ -115,8 +115,8 @@ All paths use the existing paired bearer session under `/v1`:
 | --- | --- |
 | `POST /devices/self/rtc-capability` | Gateway advertises native SDK version 1; renewed by normal heartbeats |
 | `POST /calls/{call_id}/media` | Host creates its media leg (`{"media_transport":"webrtc"}`) before the call is dialed or answered; retry returns the same leg. The admission carries the leg's current signaling `revision`, so the host posts its offer without reading the leg first (older clients ignore the field) |
-| `GET /calls/{call_id}/media` | Bound host/gateway reads the immutable choice; gateway waits for an incoming winner |
-| `GET /rtc/legs/{leg_id}` | Bound peer reads committed signals and renews authorization against the current session and business lease |
+| `GET /calls/{call_id}/media` | Bound host/gateway reads the immutable choice; gateway waits for an incoming winner. With `rtc_leg_wait_v1`, `?wait_ms=W` holds a pending answer until the host selects or wins, for at most 5s |
+| `GET /rtc/legs/{leg_id}` | Bound peer reads committed signals and renews authorization against the current session and business lease. With `rtc_leg_wait_v1`, `?after=R&wait_ms=W` (optionally `&active=0\|1`) holds the read until the leg's revision passes R or `cellular_active` differs, for at most 5s; it still renews once, at the start, so a client keeps reading at least every 30s |
 | `POST /rtc/legs/{leg_id}` | Strict RTC v1 offer/answer/candidate/EOC/close command; durable ACK before publication |
 | `POST /calls/{call_id}/media/active` | Gateway reports its negotiated leg only after real Telecom ACTIVE and audio backend start |
 

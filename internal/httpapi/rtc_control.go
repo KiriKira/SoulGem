@@ -808,6 +808,7 @@ func (s *Server) rtcControlOperate(w http.ResponseWriter, r *http.Request, p Pri
 		return
 	}
 	s.logger.Info("RTC control committed", "call_id", id, "call_control", "rtc", "event", body.Kind, "revision", out.StateRevision)
+	s.rtcNotify(rtcMediaKey(id))
 	if out.Direction == "incoming" {
 		s.kickWake()
 	}

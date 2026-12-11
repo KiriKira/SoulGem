@@ -190,3 +190,25 @@ func (r *PostgresRepository) save(ctx context.Context, tx *sql.Tx, l Leg, now ti
 }
 
 var _ Repository = (*PostgresRepository)(nil)
+
+// PeekRevision reads a leg's committed revision without locking, renewing or
+// authorizing it. Callers MUST have authorized the principal for this leg in
+// the same request and MUST serve data only through an authorized Read.
+func (r *PostgresRepository) PeekRevision(ctx context.Context, ownerID, legID string) (int64, error) {
+	if !validID(legID) || !validID(ownerID) {
+		return 0, ErrInvalid
+	}
+	var data []byte
+	err := r.db.QueryRowContext(ctx, `SELECT checkpoint FROM rtc_signal_legs WHERE leg_id=$1 AND owner_id::text=$2`, legID, ownerID).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrForbidden
+	}
+	if err != nil {
+		return 0, err
+	}
+	l, err := restore(data)
+	if err != nil {
+		return 0, err
+	}
+	return l.revision, nil
+}
