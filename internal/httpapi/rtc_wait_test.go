@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,4 +197,12 @@ func requestJSONNoTest(handler http.Handler, method, path, token string) *httpte
 func jsonHas(body []byte, key, value string) bool {
 	var fields map[string]any
 	return json.Unmarshal(body, &fields) == nil && fields[key] == value
+}
+
+func requestJSONNoTestBody(api *Server, path, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	api.Handler().ServeHTTP(response, req)
+	return response
 }

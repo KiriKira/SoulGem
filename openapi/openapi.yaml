@@ -1349,6 +1349,9 @@ components:
         ice_servers_v1:
           type: boolean
           description: Supports authenticated call-independent GET /rtc/ice-servers.
+        rtc_signal_batch_v1:
+          type: boolean
+          description: "POST /rtc/legs/{leg_id} also accepts a version 2 frame carrying up to 32 trickle-ICE items (candidate, optionally ending with end_of_candidates), each with its own operation_id. Every item is validated, limited and acknowledged exactly as the v1 command it stands for; the batch commits all items or none. The reply carries acks (one per item), ack (the last) and duplicate."
         rtc_leg_wait_v1:
           type: boolean
           description: "GET /rtc/legs/{leg_id} accepts after and wait_ms (and optional active=0|1) and holds the read until the leg passes revision after, cellular_active differs, or at most 5s pass; GET /calls/{call_id}/media accepts wait_ms and holds a pending choice the same way. Renewal still happens once per read."

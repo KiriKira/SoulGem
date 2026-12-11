@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -504,6 +505,13 @@ func (s *Server) rtcSignals(w http.ResponseWriter, r *http.Request, p Principal)
 			rtcError(w, rtcsignal.ErrInvalid)
 			return
 		}
+		var envelope struct {
+			Version json.RawMessage `json:"version"`
+		}
+		if json.Unmarshal(data, &envelope) == nil && string(envelope.Version) == "2" {
+			s.rtcSignalBatch(ctx, w, actor, legID, data)
+			return
+		}
 		command, err := rtcsignal.DecodeCommand(data)
 		if err != nil || command.LegID != legID {
 			rtcError(w, rtcsignal.ErrInvalid)
@@ -638,4 +646,21 @@ func rtcError(w http.ResponseWriter, err error) {
 	default:
 		writeDBUnavailable(w)
 	}
+}
+
+// rtcSignalBatch commits a version 2 trickle-ICE batch (rtc_signal_batch_v1):
+// all of its candidates, each with its own ACK and sequence, or none.
+func (s *Server) rtcSignalBatch(ctx context.Context, w http.ResponseWriter, actor rtcsignal.Principal, legID string, data []byte) {
+	commands, err := rtcsignal.DecodeBatch(data)
+	if err != nil || commands[0].LegID != legID {
+		rtcError(w, rtcsignal.ErrInvalid)
+		return
+	}
+	acks, duplicate, err := s.rtc.service.ApplyBatch(ctx, actor, legID, commands)
+	if err != nil {
+		rtcError(w, err)
+		return
+	}
+	s.rtcNotify(rtcLegKey(legID))
+	writeJSON(w, 200, map[string]any{"acks": acks, "ack": acks[len(acks)-1], "duplicate": duplicate})
 }
