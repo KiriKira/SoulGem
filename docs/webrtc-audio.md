@@ -114,7 +114,7 @@ All paths use the existing paired bearer session under `/v1`:
 | Method and path | Scope |
 | --- | --- |
 | `POST /devices/self/rtc-capability` | Gateway advertises native SDK version 1; renewed by normal heartbeats |
-| `POST /calls/{call_id}/media` | Host creates its media leg (`{"media_transport":"webrtc"}`) before the call is dialed or answered; retry returns the same leg |
+| `POST /calls/{call_id}/media` | Host creates its media leg (`{"media_transport":"webrtc"}`) before the call is dialed or answered; retry returns the same leg. The admission carries the leg's current signaling `revision`, so the host posts its offer without reading the leg first (older clients ignore the field) |
 | `GET /calls/{call_id}/media` | Bound host/gateway reads the immutable choice; gateway waits for an incoming winner |
 | `GET /rtc/legs/{leg_id}` | Bound peer reads committed signals and renews authorization against the current session and business lease |
 | `POST /rtc/legs/{leg_id}` | Strict RTC v1 offer/answer/candidate/EOC/close command; durable ACK before publication |

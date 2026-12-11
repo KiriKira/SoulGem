@@ -338,7 +338,7 @@ func (s *Server) selectRTCMedia(w http.ResponseWriter, r *http.Request, p Princi
 		return
 	}
 	s.logger.Info("call media selected", "call_id", callID, "media", "webrtc", "rtc_signaling", "https", "leg_id", b.LegID)
-	s.writeMediaAdmission(w, p, b, false)
+	s.writeMediaAdmission(w, p, b, false, result.Snapshot.Revision)
 }
 
 func (s *Server) getRTCMedia(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -412,10 +412,12 @@ func (s *Server) getRTCMedia(w http.ResponseWriter, r *http.Request, p Principal
 		rtcError(w, rtcsignal.ErrClosed)
 		return
 	}
-	s.writeMediaAdmission(w, p, b, active)
+	s.writeMediaAdmission(w, p, b, active, result.Snapshot.Revision)
 }
 
-func (s *Server) writeMediaAdmission(w http.ResponseWriter, p Principal, b rtcsignal.Binding, active bool) {
+// writeMediaAdmission also returns the leg's current signaling revision, so a
+// host can post its offer without first reading the leg. Older clients ignore it.
+func (s *Server) writeMediaAdmission(w http.ResponseWriter, p Principal, b rtcsignal.Binding, active bool, revision int64) {
 	w.Header().Set("Cache-Control", "no-store")
 	servers := []map[string]any{}
 	if len(s.rtc.options.STUNURLs) > 0 {
@@ -429,7 +431,7 @@ func (s *Server) writeMediaAdmission(w http.ResponseWriter, p Principal, b rtcsi
 		_, _ = mac.Write([]byte(username))
 		servers = append(servers, map[string]any{"urls": s.rtc.options.TURNURLs, "username": username, "credential": base64.StdEncoding.EncodeToString(mac.Sum(nil))})
 	}
-	writeJSON(w, 200, map[string]any{"media_transport": "webrtc", "call_control": "rtc", "rtc_signaling": "https", "binding": b, "cellular_active": active, "ice_servers": servers})
+	writeJSON(w, 200, map[string]any{"media_transport": "webrtc", "call_control": "rtc", "rtc_signaling": "https", "binding": b, "cellular_active": active, "ice_servers": servers, "revision": revision})
 }
 
 // rtcIceServers issues credentials independently of any call, for the exact

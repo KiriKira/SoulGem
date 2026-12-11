@@ -26,6 +26,7 @@ type rtcHTTPState struct {
 type rtcAdmission struct {
 	Binding        rtcsignal.Binding `json:"binding"`
 	MediaTransport string            `json:"media_transport"`
+	Revision       int64             `json:"revision"`
 	Servers        []struct {
 		Username string `json:"username"`
 	} `json:"ice_servers"`
@@ -116,7 +117,7 @@ func TestTURNAdmissionQuotaIdentitySeparatesEndpointsCallsAndAttempts(t *testing
 	credential := func(device string) (string, string) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		s.writeMediaAdmission(response, Principal{DeviceID: device}, b, false)
+		s.writeMediaAdmission(response, Principal{DeviceID: device}, b, false, 1)
 		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("admission credentials must not be HTTP-cached")
 		}
@@ -244,6 +245,23 @@ func TestRTCMediaCannotSelectANewEngineAfterDial(t *testing.T) {
 		t.Fatal("mid-call engine selection persisted")
 	}
 }
+func TestRTCMediaAdmissionCarriesTheLegRevisionForTheOffer(t *testing.T) {
+	_, f, api, callID := rtcFixture(t, "outgoing")
+	rtcRegister(t, api, f.gatewayToken)
+	admission := rtcSelect(t, api, f.clientToken, callID)
+	if admission.Revision < 1 {
+		t.Fatalf("admission revision = %d", admission.Revision)
+	}
+	// The host posts its offer straight from the admission, with no leg read.
+	rtcPost(t, api, f.clientToken, rtcCommand(admission.Binding, rtcsignal.Offer, admission.Revision), 200)
+	// A retried selection returns the same leg at its current revision.
+	again := rtcSelect(t, api, f.clientToken, callID)
+	current := rtcRead(t, api, f.clientToken, admission.Binding.LegID, 200)
+	if again.Binding.LegID != admission.Binding.LegID || again.Revision != current.State.Snapshot.Revision || again.Revision <= admission.Revision {
+		t.Fatalf("retried admission revision = %d, leg revision = %d", again.Revision, current.State.Snapshot.Revision)
+	}
+}
+
 func TestRTCMediaRelaysCommittedSDPAndSeparatesCellularActive(t *testing.T) {
 	database, f, api, callID := rtcFixture(t, "outgoing")
 	var logs bytes.Buffer
