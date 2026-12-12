@@ -564,17 +564,10 @@ func (s *Server) rtcSignals(w http.ResponseWriter, r *http.Request, p Principal)
 		rtcError(w, rtcsignal.ErrInvalid)
 		return
 	} else if wait > 0 {
+		var seen rtcsignal.Peeked
 		err = s.rtcWait(r.Context(), rtcLegKey(legID), wait, func() bool {
-			revision, err := s.rtc.repo.PeekRevision(r.Context(), p.OwnerID, legID)
-			if err != nil || revision > after {
-				return true
-			}
-			if want == nil {
-				return false
-			}
-			var active bool
-			err = s.db.QueryRowContext(r.Context(), `SELECT cellular_active FROM rtc_media_sessions WHERE leg_id=$1`, legID).Scan(&active)
-			return err != nil || active != *want
+			revision, active, err := s.rtc.repo.PeekRevision(r.Context(), p.OwnerID, legID, &seen)
+			return err != nil || revision > after || (want != nil && active != *want)
 		})
 		if err != nil {
 			return

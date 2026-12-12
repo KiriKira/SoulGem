@@ -13,10 +13,12 @@ import (
 // carrier NAT keeps an idle TCP flow far longer than this.
 const rtcWaitMax = 5 * time.Second
 
-// Waiters re-check the database at this interval even without a local wake-up,
-// so a change committed by another API replica is still seen promptly. It is
-// no more often than a client polled before long-polling existed.
-const rtcWaitRecheck = 250 * time.Millisecond
+// Waiters re-check the database at this interval even without a local wake-up.
+// Every commit in this process wakes its waiters at once, so the re-check only
+// bounds how late a change committed elsewhere (another API replica, a manual
+// fix) is seen; each one is a single indexed query that decodes the checkpoint
+// only when it changed. Clients stop long-polling once a call is connected.
+const rtcWaitRecheck = time.Second
 
 // rtcWaiters wakes long-polled reads in this process when a leg or a call's
 // media choice changes. It carries no data: a woken reader always re-reads.
