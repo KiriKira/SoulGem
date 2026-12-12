@@ -85,7 +85,7 @@ func (s *Server) Handler() http.Handler {
 		// which optional request fields it accepts before sending them.
 		body := map[string]any{"protocol_version": 1, "extensions": SupportedExtensions, "rtc_audio": s.rtc != nil, "rtc_call_control": s.rtc != nil, "push": s.pushReady(), "rtc_sleep": s.rtc != nil && s.pushReady(),
 			"reception_v2": s.rtc != nil, "global_decline_v1": s.rtc != nil,
-			"ice_servers_v1": s.rtc != nil, "test_call_v1": s.rtc != nil, "incoming_ring_until_end": s.rtc != nil,
+			"ice_servers_v1": s.rtc != nil, "rtc_leg_wait_v1": s.rtc != nil, "rtc_signal_batch_v1": s.rtc != nil, "test_call_v1": s.rtc != nil, "incoming_ring_until_end": s.rtc != nil,
 			"node_pairing_v1": true}
 		if id := s.nodeID(r.Context()); id != "" {
 			body["node_id"] = id

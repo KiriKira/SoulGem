@@ -258,3 +258,34 @@ func TestAdditiveRTCMigrationIsIgnoredByPreviousMigrationFileSet(t *testing.T) {
 		t.Fatal("old runner modified new migration record", err)
 	}
 }
+
+func TestPostgresPeekRevisionIsOneUnlockedReadAndSkipsAnUnchangedCheckpoint(t *testing.T) {
+	database := rtcDatabase(t)
+	b := rtcBinding(t, database)
+	p := Principal{b.OwnerID, b.ClientID}
+	r, _ := NewPostgresRepository(database, activeDeviceTestAuthorizer{}, func() time.Time { return epoch })
+	if err := r.Create(context.Background(), p, b, epoch.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var seen Peeked
+	revision, active, err := r.PeekRevision(context.Background(), b.OwnerID, b.LegID, &seen)
+	if err != nil || revision != 1 || active || seen.revision != 1 {
+		t.Fatalf("peek: revision=%d active=%v err=%v", revision, active, err)
+	}
+	// An unchanged checkpoint is answered from seen, a changed one is decoded.
+	seen.revision = 99
+	if revision, _, _ = r.PeekRevision(context.Background(), b.OwnerID, b.LegID, &seen); revision != 99 {
+		t.Fatalf("unchanged checkpoint decoded again: %d", revision)
+	}
+	service, _ := NewService(r, func() time.Time { return epoch })
+	l, _ := New(b, epoch, epoch.Add(time.Minute))
+	if _, _, err := service.Apply(context.Background(), p, boundCommand(l, Offer, "offer")); err != nil {
+		t.Fatal(err)
+	}
+	if revision, _, err = r.PeekRevision(context.Background(), b.OwnerID, b.LegID, &seen); err != nil || revision != 2 {
+		t.Fatalf("changed checkpoint: revision=%d err=%v", revision, err)
+	}
+	if _, _, err := r.PeekRevision(context.Background(), uuid(t), b.LegID, nil); !errors.Is(err, ErrForbidden) {
+		t.Fatal("another owner peeked the leg", err)
+	}
+}

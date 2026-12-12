@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ type rtcMediaRuntime struct {
 	repo    *rtcsignal.PostgresRepository
 	service *rtcsignal.Service
 	options RTCMediaOptions
+	waits   *rtcWaiters
 }
 type rtcAccessKey struct{}
 
@@ -40,7 +42,7 @@ func (s *Server) startRTCMedia(options RTCMediaOptions) {
 	if err != nil {
 		return
 	}
-	s.rtc = &rtcMediaRuntime{repo, service, options}
+	s.rtc = &rtcMediaRuntime{repo, service, options, newRTCWaiters()}
 }
 
 // RunBackground ends calls left by SIP releases, then expires RTC signaling
@@ -338,7 +340,8 @@ func (s *Server) selectRTCMedia(w http.ResponseWriter, r *http.Request, p Princi
 		return
 	}
 	s.logger.Info("call media selected", "call_id", callID, "media", "webrtc", "rtc_signaling", "https", "leg_id", b.LegID)
-	s.writeMediaAdmission(w, p, b, false)
+	s.rtcNotify(rtcMediaKey(callID))
+	s.writeMediaAdmission(w, p, b, false, result.Snapshot.Revision)
 }
 
 func (s *Server) getRTCMedia(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -346,64 +349,34 @@ func (s *Server) getRTCMedia(w http.ResponseWriter, r *http.Request, p Principal
 		return
 	}
 	callID := strings.ToLower(r.PathValue("call_id"))
-	if !validUUID(callID) {
+	wait, ok := rtcWaitParam(r)
+	if !validUUID(callID) || !ok {
 		rtcError(w, rtcsignal.ErrInvalid)
 		return
 	}
-	var b rtcsignal.Binding
-	var direction, state, client, winner, transport string
-	b.OwnerID = p.OwnerID
-	b.CallID = callID
-	err := s.db.QueryRowContext(r.Context(), `SELECT gateway_id::text,sim_id::text,mapping_revision,direction,state,client_device_id::text,COALESCE(incoming_winner_client_device_id::text,''),control_transport FROM call_sessions WHERE call_id=$1 AND owner_id=$2`, callID, p.OwnerID).Scan(&b.GatewayID, &b.SIMID, &b.MappingRevision, &direction, &state, &client, &winner, &transport)
-	if err != nil || transport != "rtc" || state == "ended" || state == "unknown" {
-		rtcError(w, rtcsignal.ErrForbidden)
+	// Long-poll (rtc_leg_wait_v1): with wait_ms, a pending choice is held until
+	// a host selects media or wins the call, or the wait ends.
+	var media rtcMediaChoice
+	var err error
+	if s.rtcWait(r.Context(), rtcMediaKey(callID), wait, func() bool {
+		media, err = s.lookupRTCMedia(r.Context(), p, callID)
+		return err != nil || !media.pending
+	}) != nil {
 		return
 	}
-	if p.Role == "gateway" {
-		if b.GatewayID != p.DeviceID {
-			rtcError(w, rtcsignal.ErrForbidden)
-			return
-		}
-		if direction == "incoming" {
-			if winner == "" {
-				_ = s.db.QueryRowContext(r.Context(), `SELECT COALESCE(candidate_client_id::text,'') FROM rtc_control_calls WHERE call_id=$1 AND candidate_until>clock_timestamp()`, callID).Scan(&winner)
-			}
-			if winner == "" {
-				writeJSON(w, 200, map[string]string{"media_transport": "pending"})
-				return
-			}
-			client = winner
-		}
-	} else if p.Role == "client" {
-		if direction == "outgoing" && client != p.DeviceID {
-			rtcError(w, rtcsignal.ErrForbidden)
-			return
-		}
-		if direction == "incoming" {
-			var participant bool
-			err = s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM call_participants WHERE call_id=$1 AND owner_id=$2 AND client_device_id=$3 AND state<>'ended')`, callID, p.OwnerID, p.DeviceID).Scan(&participant)
-			if err != nil || !participant || (winner != "" && winner != p.DeviceID) {
-				rtcError(w, rtcsignal.ErrForbidden)
-				return
-			}
-		}
-		client = p.DeviceID
-	} else {
-		rtcError(w, rtcsignal.ErrForbidden)
-		return
-	}
-	b.ClientID = client
-	var active bool
-	err = s.db.QueryRowContext(r.Context(), `SELECT leg_id,attempt_id,cellular_active FROM rtc_media_sessions WHERE call_id=$1 AND client_device_id=$2`, callID, client).Scan(&b.LegID, &b.AttemptID, &active)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, 200, map[string]string{"media_transport": "pending"})
-		return
-	}
-	if err != nil {
+	if errors.Is(err, errRTCDatabase) {
 		writeDBUnavailable(w)
 		return
 	}
-	result, err := s.rtc.service.Read(rtcContext(r), rtcPrincipal(p), b.LegID)
+	if err != nil {
+		rtcError(w, err)
+		return
+	}
+	if media.pending {
+		writeJSON(w, 200, map[string]string{"media_transport": "pending"})
+		return
+	}
+	result, err := s.rtc.service.Read(rtcContext(r), rtcPrincipal(p), media.binding.LegID)
 	if err != nil {
 		rtcError(w, err)
 		return
@@ -412,10 +385,73 @@ func (s *Server) getRTCMedia(w http.ResponseWriter, r *http.Request, p Principal
 		rtcError(w, rtcsignal.ErrClosed)
 		return
 	}
-	s.writeMediaAdmission(w, p, b, active)
+	s.writeMediaAdmission(w, p, media.binding, media.active, result.Snapshot.Revision)
 }
 
-func (s *Server) writeMediaAdmission(w http.ResponseWriter, p Principal, b rtcsignal.Binding, active bool) {
+var errRTCDatabase = errors.New("rtc media database unavailable")
+
+type rtcMediaChoice struct {
+	binding rtcsignal.Binding
+	active  bool
+	pending bool
+}
+
+// lookupRTCMedia authorizes p for the call's media choice and reports it, or
+// that it is still pending for the gateway or the host.
+func (s *Server) lookupRTCMedia(ctx context.Context, p Principal, callID string) (rtcMediaChoice, error) {
+	var out rtcMediaChoice
+	b := &out.binding
+	var direction, state, client, winner, transport string
+	b.OwnerID = p.OwnerID
+	b.CallID = callID
+	err := s.db.QueryRowContext(ctx, `SELECT gateway_id::text,sim_id::text,mapping_revision,direction,state,client_device_id::text,COALESCE(incoming_winner_client_device_id::text,''),control_transport FROM call_sessions WHERE call_id=$1 AND owner_id=$2`, callID, p.OwnerID).Scan(&b.GatewayID, &b.SIMID, &b.MappingRevision, &direction, &state, &client, &winner, &transport)
+	if err != nil || transport != "rtc" || state == "ended" || state == "unknown" {
+		return out, rtcsignal.ErrForbidden
+	}
+	if p.Role == "gateway" {
+		if b.GatewayID != p.DeviceID {
+			return out, rtcsignal.ErrForbidden
+		}
+		if direction == "incoming" {
+			if winner == "" {
+				_ = s.db.QueryRowContext(ctx, `SELECT COALESCE(candidate_client_id::text,'') FROM rtc_control_calls WHERE call_id=$1 AND candidate_until>clock_timestamp()`, callID).Scan(&winner)
+			}
+			if winner == "" {
+				out.pending = true
+				return out, nil
+			}
+			client = winner
+		}
+	} else if p.Role == "client" {
+		if direction == "outgoing" && client != p.DeviceID {
+			return out, rtcsignal.ErrForbidden
+		}
+		if direction == "incoming" {
+			var participant bool
+			err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM call_participants WHERE call_id=$1 AND owner_id=$2 AND client_device_id=$3 AND state<>'ended')`, callID, p.OwnerID, p.DeviceID).Scan(&participant)
+			if err != nil || !participant || (winner != "" && winner != p.DeviceID) {
+				return out, rtcsignal.ErrForbidden
+			}
+		}
+		client = p.DeviceID
+	} else {
+		return out, rtcsignal.ErrForbidden
+	}
+	b.ClientID = client
+	err = s.db.QueryRowContext(ctx, `SELECT leg_id,attempt_id,cellular_active FROM rtc_media_sessions WHERE call_id=$1 AND client_device_id=$2`, callID, client).Scan(&b.LegID, &b.AttemptID, &out.active)
+	if errors.Is(err, sql.ErrNoRows) {
+		out.pending = true
+		return out, nil
+	}
+	if err != nil {
+		return out, errRTCDatabase
+	}
+	return out, nil
+}
+
+// writeMediaAdmission also returns the leg's current signaling revision, so a
+// host can post its offer without first reading the leg. Older clients ignore it.
+func (s *Server) writeMediaAdmission(w http.ResponseWriter, p Principal, b rtcsignal.Binding, active bool, revision int64) {
 	w.Header().Set("Cache-Control", "no-store")
 	servers := []map[string]any{}
 	if len(s.rtc.options.STUNURLs) > 0 {
@@ -429,7 +465,7 @@ func (s *Server) writeMediaAdmission(w http.ResponseWriter, p Principal, b rtcsi
 		_, _ = mac.Write([]byte(username))
 		servers = append(servers, map[string]any{"urls": s.rtc.options.TURNURLs, "username": username, "credential": base64.StdEncoding.EncodeToString(mac.Sum(nil))})
 	}
-	writeJSON(w, 200, map[string]any{"media_transport": "webrtc", "call_control": "rtc", "rtc_signaling": "https", "binding": b, "cellular_active": active, "ice_servers": servers})
+	writeJSON(w, 200, map[string]any{"media_transport": "webrtc", "call_control": "rtc", "rtc_signaling": "https", "binding": b, "cellular_active": active, "ice_servers": servers, "revision": revision})
 }
 
 // rtcIceServers issues credentials independently of any call, for the exact
@@ -469,6 +505,13 @@ func (s *Server) rtcSignals(w http.ResponseWriter, r *http.Request, p Principal)
 			rtcError(w, rtcsignal.ErrInvalid)
 			return
 		}
+		var envelope struct {
+			Version json.RawMessage `json:"version"`
+		}
+		if json.Unmarshal(data, &envelope) == nil && string(envelope.Version) == "2" {
+			s.rtcSignalBatch(ctx, w, actor, legID, data)
+			return
+		}
 		command, err := rtcsignal.DecodeCommand(data)
 		if err != nil || command.LegID != legID {
 			rtcError(w, rtcsignal.ErrInvalid)
@@ -479,6 +522,7 @@ func (s *Server) rtcSignals(w http.ResponseWriter, r *http.Request, p Principal)
 			rtcError(w, err)
 			return
 		}
+		s.rtcNotify(rtcLegKey(legID))
 		if command.Kind != rtcsignal.Candidate && command.Kind != rtcsignal.EndCandidates {
 			s.logger.Info("RTC signal committed", "call_id", command.CallID, "leg_id", legID, "media", "webrtc", "event", command.Kind, "duplicate", duplicate)
 		}
@@ -512,6 +556,22 @@ func (s *Server) rtcSignals(w http.ResponseWriter, r *http.Request, p Principal)
 	if err != nil {
 		rtcError(w, err)
 		return
+	}
+	// Long-poll (rtc_leg_wait_v1): with after=R, hold the read until the leg
+	// passes revision R or, with active=0|1, until cellular_active differs.
+	// Renewal above happens once, at the start; the read below is authorized.
+	if wait, after, want, ok := rtcLegWaitParams(r); !ok {
+		rtcError(w, rtcsignal.ErrInvalid)
+		return
+	} else if wait > 0 {
+		var seen rtcsignal.Peeked
+		err = s.rtcWait(r.Context(), rtcLegKey(legID), wait, func() bool {
+			revision, active, err := s.rtc.repo.PeekRevision(r.Context(), p.OwnerID, legID, &seen)
+			return err != nil || revision > after || (want != nil && active != *want)
+		})
+		if err != nil {
+			return
+		}
 	}
 	result, err := s.rtc.service.Read(ctx, actor, legID)
 	if err != nil {
@@ -560,6 +620,7 @@ func (s *Server) rtcCellularActive(w http.ResponseWriter, r *http.Request, p Pri
 		return
 	}
 	s.logger.Info("RTC cellular media active", "call_id", b.CallID, "leg_id", b.LegID, "media", "webrtc")
+	s.rtcNotify(rtcLegKey(b.LegID))
 	writeJSON(w, 200, map[string]bool{"cellular_active": true})
 }
 
@@ -578,4 +639,21 @@ func rtcError(w http.ResponseWriter, err error) {
 	default:
 		writeDBUnavailable(w)
 	}
+}
+
+// rtcSignalBatch commits a version 2 trickle-ICE batch (rtc_signal_batch_v1):
+// all of its candidates, each with its own ACK and sequence, or none.
+func (s *Server) rtcSignalBatch(ctx context.Context, w http.ResponseWriter, actor rtcsignal.Principal, legID string, data []byte) {
+	commands, err := rtcsignal.DecodeBatch(data)
+	if err != nil || commands[0].LegID != legID {
+		rtcError(w, rtcsignal.ErrInvalid)
+		return
+	}
+	acks, duplicate, err := s.rtc.service.ApplyBatch(ctx, actor, legID, commands)
+	if err != nil {
+		rtcError(w, err)
+		return
+	}
+	s.rtcNotify(rtcLegKey(legID))
+	writeJSON(w, 200, map[string]any{"acks": acks, "ack": acks[len(acks)-1], "duplicate": duplicate})
 }

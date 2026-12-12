@@ -1,6 +1,7 @@
 package rtcsignal
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -190,3 +191,41 @@ func (r *PostgresRepository) save(ctx context.Context, tx *sql.Tx, l Leg, now ti
 }
 
 var _ Repository = (*PostgresRepository)(nil)
+
+// PeekRevision reads a leg's committed revision without locking, renewing or
+// authorizing it, together with its media session's cellular_active flag (false
+// when the leg has none). One query. Callers MUST have authorized the principal
+// for this leg in the same request and MUST serve data only through an
+// authorized Read. A non-nil seen holds the checkpoint of the caller's previous
+// peek: an unchanged checkpoint is not decoded again, and seen is updated.
+func (r *PostgresRepository) PeekRevision(ctx context.Context, ownerID, legID string, seen *Peeked) (int64, bool, error) {
+	if !validID(legID) || !validID(ownerID) {
+		return 0, false, ErrInvalid
+	}
+	var data []byte
+	var active sql.NullBool
+	err := r.db.QueryRowContext(ctx, `SELECT l.checkpoint, m.cellular_active FROM rtc_signal_legs l LEFT JOIN rtc_media_sessions m ON m.leg_id=l.leg_id WHERE l.leg_id=$1 AND l.owner_id::text=$2`, legID, ownerID).Scan(&data, &active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, ErrForbidden
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	if seen != nil && seen.data != nil && bytes.Equal(seen.data, data) {
+		return seen.revision, active.Bool, nil
+	}
+	l, err := restore(data)
+	if err != nil {
+		return 0, false, err
+	}
+	if seen != nil {
+		seen.data, seen.revision = data, l.revision
+	}
+	return l.revision, active.Bool, nil
+}
+
+// Peeked remembers one leg's last peeked checkpoint for PeekRevision.
+type Peeked struct {
+	data     []byte
+	revision int64
+}
